@@ -305,21 +305,25 @@
 }
 
 .promotion-choice {
+  position: relative;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 4px;
-  padding: 10px 6px;
+  padding: 12px 6px;
   background: var(--surface-elevated);
-  border: 1px solid var(--border);
+  border: 2px solid var(--border);
   border-radius: 8px;
   color: var(--text);
   cursor: pointer;
   font-size: 0.78rem;
 }
 
-.promotion-choice:hover {
+.promotion-choice:hover,
+.promotion-choice--hovered {
   border-color: var(--accent);
+  outline: 2px solid var(--accent);
 }
 
 .promotion-icon {
@@ -330,4 +334,11 @@
 .modal-actions {
   display: flex;
   justify-content: flex-end;
+}
+
+.promotion-cancel-btn {
+  position: relative;
+  overflow: hidden;
+  min-width: 120px;
+  min-height: 44px;
 }
