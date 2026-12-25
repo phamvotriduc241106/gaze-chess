@@ -10,7 +10,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 20px;
+  padding: 8px 18px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
 }
@@ -45,28 +45,17 @@
 }
 
 .global-banner {
-  margin: 8px 20px 0;
+  margin: 8px 18px 0;
 }
 
 .main-workspace {
   position: relative;
   display: grid;
-  grid-template-columns: 310px minmax(480px, 1fr) 330px;
-  gap: 16px;
-  padding: 14px 20px 20px;
+  grid-template-columns: 300px minmax(360px, 1fr) 310px;
+  gap: 14px;
+  padding: 10px 18px 18px;
   align-items: start;
   flex: 1;
-}
-
-@media (max-width: 1180px) {
-  .main-workspace {
-    grid-template-columns: 1fr;
-    justify-items: center;
-  }
-  .side-column {
-    width: 100%;
-    max-width: 640px;
-  }
 }
 
 .side-column {
@@ -79,7 +68,29 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 12px;
+  justify-self: center;
+  gap: 10px;
+}
+
+@media (max-width: 1259px) {
+  .main-workspace {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    justify-items: stretch;
+  }
+  .center-column {
+    order: -1;
+    grid-column: 1 / -1;
+    width: fit-content;
+  }
+  .side-column {
+    width: 100%;
+  }
+}
+
+@media (max-width: 720px) {
+  .main-workspace {
+    grid-template-columns: 1fr;
+  }
 }
 
 .panel {

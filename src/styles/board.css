@@ -220,7 +220,7 @@
 .gaze-action-btn {
   position: relative;
   overflow: hidden;
-  height: 64px;
+  height: 54px;
   border-radius: 8px;
   border: 2px solid var(--border);
   background: var(--surface);
@@ -267,7 +267,7 @@
   width: 40px;
   height: 40px;
   pointer-events: none;
-  z-index: 60;
+  z-index: 80;
 }
 
 .gaze-cursor--good {

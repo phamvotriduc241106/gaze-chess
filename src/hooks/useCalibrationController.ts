@@ -24,12 +24,18 @@ import {
   saveCalibrationBundle,
 } from '../settings/SettingsStore';
 import type { GazeFeatureVector } from '../vision/FeatureExtractor';
-import { checkHeadDeviation, type HeadPoseEstimate } from '../vision/HeadPose';
+import {
+  checkHeadDeviation,
+  type HeadPoseEstimate,
+  type HeadRangeBaseline,
+} from '../vision/HeadPose';
 
 interface CalibrationSession {
   mode: 'train' | 'validation';
   workspaceRect: WorkspaceRect;
   boardRect: BoardRect;
+  cameraDeviceIdAtStart: string | null;
+  orientationAtStart: BoardOrientation;
   trainSchedule: CalibrationPoint[];
   trainCollected: {
     point: CalibrationPoint;
@@ -38,6 +44,8 @@ interface CalibrationSession {
   }[];
   validationTargets: ValidationTarget[];
   validationCollected: ValidationObservation[];
+  pendingEstimator: GazeEstimator | null;
+  pendingHeadBaseline: HeadRangeBaseline | null;
   currentIndex: number;
   targetStartedAtMs: number;
   targetRetries: number;
@@ -52,10 +60,28 @@ function rectFromElement(el: HTMLElement | null): BoardRect | null {
   return { left: r.left, top: r.top, width: r.width, height: r.height };
 }
 
+function hasSessionGeometryChanged(
+  expected: WorkspaceRect,
+  actual: WorkspaceRect | null,
+): boolean {
+  if (!actual) return true;
+  const widthRatio = expected.width > 0 ? Math.abs(expected.width - actual.width) / expected.width : 1;
+  const heightRatio = expected.height > 0 ? Math.abs(expected.height - actual.height) / expected.height : 1;
+  return (
+    widthRatio > 0.05 ||
+    heightRatio > 0.05 ||
+    Math.abs(expected.left - actual.left) > 24 ||
+    Math.abs(expected.top - actual.top) > 24
+  );
+}
+
 interface UseCalibrationControllerOptions {
-  workspaceRef: RefObject<HTMLDivElement | null>;
+  /** Visible board-and-controls area used for both calibration targets and live prediction */
+  calibrationAreaRef: RefObject<HTMLDivElement | null>;
   boardRef: RefObject<HTMLDivElement | null>;
   orientation: BoardOrientation;
+  cameraActive: boolean;
+  cameraDeviceId: string | null;
   cameraDeviceIdRef: RefObject<string | null>;
   persistCalibrationConsent: boolean;
   onDisableGaze: () => void;
@@ -63,13 +89,15 @@ interface UseCalibrationControllerOptions {
 
 /**
  * Manages the 16-point 2-pass gaze calibration workflow, 16-square validation
- * pass, Ridge Regression model training, head-baseline checks, and opt-in
- * local persistence.
+ * pass, isolated pending estimator training, mid-session abort guards, and
+ * previous-calibration retention on cancel.
  */
 export function useCalibrationController({
-  workspaceRef,
+  calibrationAreaRef,
   boardRef,
   orientation,
+  cameraActive,
+  cameraDeviceId,
   cameraDeviceIdRef,
   persistCalibrationConsent,
   onDisableGaze,
@@ -106,7 +134,86 @@ export function useCalibrationController({
     }
   }, [initialSavedCal]);
 
+  const validatePreviousCalibrationAgainstCurrent = useCallback(() => {
+    if (!estimatorRef.current.isCalibrated() || !calibrationMetaRef.current) {
+      return false;
+    }
+    const wsRect = rectFromElement(calibrationAreaRef.current);
+    if (!wsRect) return false;
+    const inv = shouldInvalidateCalibration(
+      calibrationMetaRef.current,
+      cameraDeviceIdRef.current,
+      wsRect,
+    );
+    return !inv.invalidate;
+  }, [calibrationAreaRef, cameraDeviceIdRef]);
+
+  const clearCommittedCalibration = useCallback(
+    (reason?: string) => {
+      estimatorRef.current.reset();
+      calibrationMetaRef.current = null;
+      setCalibrated(false);
+      setDirectGazeAllowed(false);
+      setValidationMetrics(null);
+      onDisableGaze();
+      if (reason) setCalibrationError(reason);
+    },
+    [onDisableGaze],
+  );
+
+  const abortActiveSession = useCallback(
+    (reason: string, toPhase: CalibrationUiPhase = 'instructions') => {
+      calibrationSessionRef.current = null;
+      setActiveCalTarget(null);
+      setCalibrationError(reason);
+      setCalibrationUiPhase(toPhase);
+
+      if (!validatePreviousCalibrationAgainstCurrent()) {
+        clearCommittedCalibration();
+      }
+    },
+    [clearCommittedCalibration, validatePreviousCalibrationAgainstCurrent],
+  );
+
+  // Abort mid-session cleanly if camera stops/switches, board flips, or geometry changes
+  useEffect(() => {
+    const checkMidSession = () => {
+      const session = calibrationSessionRef.current;
+      if (!session) return;
+
+      if (!cameraActive) {
+        abortActiveSession('Camera stopped or disconnected during calibration.');
+        return;
+      }
+      if (cameraDeviceId !== session.cameraDeviceIdAtStart) {
+        abortActiveSession('Camera device changed during calibration.');
+        return;
+      }
+      if (orientation !== session.orientationAtStart) {
+        abortActiveSession('Board orientation changed during calibration.');
+        return;
+      }
+      const currentArea = rectFromElement(calibrationAreaRef.current);
+      if (hasSessionGeometryChanged(session.workspaceRect, currentArea)) {
+        abortActiveSession('Workspace geometry changed during calibration.');
+      }
+    };
+
+    checkMidSession();
+    window.addEventListener('resize', checkMidSession);
+    return () => window.removeEventListener('resize', checkMidSession);
+  }, [
+    abortActiveSession,
+    calibrationAreaRef,
+    cameraActive,
+    cameraDeviceId,
+    orientation,
+  ]);
+
   const openInstructions = useCallback(() => {
+    if (typeof window !== 'undefined') {
+      window.scrollTo(0, 0);
+    }
     setCalibrationError(null);
     setCalibrationUiPhase('instructions');
   }, []);
@@ -115,13 +222,25 @@ export function useCalibrationController({
     calibrationSessionRef.current = null;
     setActiveCalTarget(null);
     setCalibrationUiPhase('idle');
-  }, []);
+
+    // Retain previous calibration ONLY if it still matches current camera & layout
+    if (!validatePreviousCalibrationAgainstCurrent()) {
+      clearCommittedCalibration();
+    }
+  }, [clearCommittedCalibration, validatePreviousCalibrationAgainstCurrent]);
 
   const startCollection = useCallback(() => {
-    const workspaceRect = rectFromElement(workspaceRef.current);
+    if (!cameraActive) {
+      setCalibrationError('Start the webcam before calibrating.');
+      return;
+    }
+    if (typeof window !== 'undefined') {
+      window.scrollTo(0, 0);
+    }
+    const workspaceRect = rectFromElement(calibrationAreaRef.current);
     const boardRect = rectFromElement(boardRef.current);
     if (!workspaceRect || !boardRect) {
-      setCalibrationError('Workspace geometry unavailable.');
+      setCalibrationError('Board workspace geometry unavailable.');
       return;
     }
 
@@ -132,10 +251,14 @@ export function useCalibrationController({
       mode: 'train',
       workspaceRect,
       boardRect,
+      cameraDeviceIdAtStart: cameraDeviceIdRef.current,
+      orientationAtStart: orientation,
       trainSchedule,
       trainCollected: [],
       validationTargets: [],
       validationCollected: [],
+      pendingEstimator: null,
+      pendingHeadBaseline: null,
       currentIndex: 0,
       targetStartedAtMs: performance.now(),
       targetRetries: 0,
@@ -155,7 +278,7 @@ export function useCalibrationController({
       totalSteps: trainSchedule.length,
       passNumber: first.pass,
     });
-  }, [boardRef, workspaceRef]);
+  }, [boardRef, calibrationAreaRef, cameraActive, cameraDeviceIdRef, orientation]);
 
   const isSessionActive = useCallback(
     () => calibrationSessionRef.current !== null,
@@ -172,6 +295,18 @@ export function useCalibrationController({
     ) => {
       const session = calibrationSessionRef.current;
       if (!session) return;
+
+      // Guard against geometry or camera drift on every incoming vision frame
+      const currentArea = rectFromElement(calibrationAreaRef.current);
+      if (
+        !cameraActive ||
+        cameraDeviceIdRef.current !== session.cameraDeviceIdAtStart ||
+        orientation !== session.orientationAtStart ||
+        hasSessionGeometryChanged(session.workspaceRect, currentArea)
+      ) {
+        abortActiveSession('Camera or workspace geometry changed during calibration.');
+        return;
+      }
 
       const elapsed = nowMs - session.targetStartedAtMs;
       const stabMs = CALIBRATION_TIMING.stabilizationMs;
@@ -226,12 +361,9 @@ export function useCalibrationController({
             return;
           }
 
-          setCalibrationError(
+          abortActiveSession(
             `Target ${session.currentIndex + 1} collected ${session.currentSamples.length}/${CALIBRATION_TIMING.minValidSamples} valid samples after retries. Check lighting and retry.`,
           );
-          calibrationSessionRef.current = null;
-          setCalibrationUiPhase('instructions');
-          setActiveCalTarget(null);
           return;
         }
 
@@ -264,12 +396,14 @@ export function useCalibrationController({
         }
 
         try {
+          // Keep the new estimator strictly inside the calibration session until validation completes
           const { trainingSamples, headBaseline } = buildCalibrationTrainingSet(
             session.trainCollected,
           );
-          const nextEstimator = new GazeEstimator();
-          nextEstimator.train(trainingSamples);
-          estimatorRef.current = nextEstimator;
+          const pendingEstimator = new GazeEstimator();
+          pendingEstimator.train(trainingSamples);
+          session.pendingEstimator = pendingEstimator;
+          session.pendingHeadBaseline = headBaseline;
 
           const valTargets = generateValidationTargets(
             session.boardRect,
@@ -285,28 +419,6 @@ export function useCalibrationController({
           session.currentSamples = [];
           session.currentPoses = [];
 
-          calibrationMetaRef.current = {
-            calibratedAtIso: new Date().toISOString(),
-            cameraDeviceId: cameraDeviceIdRef.current,
-            workspaceRect: session.workspaceRect,
-            boardRect: session.boardRect,
-            headBaseline,
-            validation: {
-              totalTargets: 16,
-              validPredictions: 0,
-              meanAbsoluteErrorPx: Infinity,
-              rmsePx: Infinity,
-              medianErrorPx: Infinity,
-              p90ErrorPx: Infinity,
-              medianErrorSquareWidths: Infinity,
-              p90ErrorSquareWidths: Infinity,
-              classificationRate: 0,
-              passed: false,
-              failureReasons: ['Validation pending'],
-              perTarget: [],
-            },
-          };
-
           setCalibrationUiPhase('collecting_validation');
           const firstVal = valTargets[0]!;
           setActiveCalTarget({
@@ -321,12 +433,9 @@ export function useCalibrationController({
             totalSteps: valTargets.length,
           });
         } catch (err) {
-          setCalibrationError(
+          abortActiveSession(
             err instanceof Error ? err.message : 'Calibration training failed.',
           );
-          calibrationSessionRef.current = null;
-          setCalibrationUiPhase('instructions');
-          setActiveCalTarget(null);
         }
         return;
       }
@@ -396,20 +505,31 @@ export function useCalibrationController({
         return;
       }
 
+      const pendingEstimator = session.pendingEstimator;
+      if (!pendingEstimator) {
+        abortActiveSession('Calibration session lost pending estimator.');
+        return;
+      }
+
       const metrics = evaluateCalibrationValidation(
-        estimatorRef.current,
+        pendingEstimator,
         session.validationCollected,
         session.boardRect,
         session.workspaceRect,
         orientation,
       );
 
-      if (calibrationMetaRef.current) {
-        calibrationMetaRef.current = {
-          ...calibrationMetaRef.current,
-          validation: metrics,
-        };
-      }
+      // Commit the estimator only after validation completes
+      estimatorRef.current = pendingEstimator;
+      const meta: CalibrationMetadata = {
+        calibratedAtIso: new Date().toISOString(),
+        cameraDeviceId: session.cameraDeviceIdAtStart,
+        workspaceRect: session.workspaceRect,
+        boardRect: session.boardRect,
+        headBaseline: session.pendingHeadBaseline,
+        validation: metrics,
+      };
+      calibrationMetaRef.current = meta;
 
       calibrationSessionRef.current = null;
       setActiveCalTarget(null);
@@ -418,12 +538,12 @@ export function useCalibrationController({
       setDirectGazeAllowed(metrics.passed);
 
       if (metrics.passed) {
-        if (persistCalibrationConsent && calibrationMetaRef.current) {
+        if (persistCalibrationConsent) {
           const saved = saveCalibrationBundle(
             {
               version: 1,
-              estimator: estimatorRef.current.toJSON(),
-              metadata: calibrationMetaRef.current,
+              estimator: pendingEstimator.toJSON(),
+              metadata: meta,
             },
             true,
           );
@@ -431,16 +551,25 @@ export function useCalibrationController({
         }
         setCalibrationUiPhase('result_passed');
       } else {
+        // Failed validation must never enable direct gaze
         onDisableGaze();
         setCalibrationUiPhase('result_failed');
       }
     },
-    [cameraDeviceIdRef, onDisableGaze, orientation, persistCalibrationConsent],
+    [
+      abortActiveSession,
+      calibrationAreaRef,
+      cameraActive,
+      cameraDeviceIdRef,
+      onDisableGaze,
+      orientation,
+      persistCalibrationConsent,
+    ],
   );
 
   const checkInvalidationAndPredict = useCallback(
     (features: GazeFeatureVector | null, headPose: HeadPoseEstimate | null) => {
-      const wsRect = rectFromElement(workspaceRef.current);
+      const wsRect = rectFromElement(calibrationAreaRef.current);
       if (calibrated && calibrationMetaRef.current && wsRect) {
         const inv = shouldInvalidateCalibration(
           calibrationMetaRef.current,
@@ -448,12 +577,7 @@ export function useCalibrationController({
           wsRect,
         );
         if (inv.invalidate) {
-          estimatorRef.current.reset();
-          calibrationMetaRef.current = null;
-          setCalibrated(false);
-          setDirectGazeAllowed(false);
-          onDisableGaze();
-          setCalibrationError(inv.reason ?? 'Calibration invalidated.');
+          clearCommittedCalibration(inv.reason ?? 'Calibration invalidated.');
         }
       }
 
@@ -482,7 +606,7 @@ export function useCalibrationController({
 
       return { rawX, rawY, headCheck };
     },
-    [calibrated, cameraDeviceIdRef, onDisableGaze, workspaceRef],
+    [calibrated, calibrationAreaRef, cameraDeviceIdRef, clearCommittedCalibration],
   );
 
   const syncPersistenceConsent = useCallback((consent: boolean) => {
@@ -491,6 +615,7 @@ export function useCalibrationController({
       setHasSavedCalibration(false);
     } else if (
       calibrationMetaRef.current &&
+      calibrationMetaRef.current.validation.passed &&
       estimatorRef.current.isCalibrated()
     ) {
       const saved = saveCalibrationBundle(
@@ -507,14 +632,9 @@ export function useCalibrationController({
 
   const eraseCalibration = useCallback(() => {
     eraseCalibrationBundle();
-    estimatorRef.current.reset();
-    calibrationMetaRef.current = null;
     setHasSavedCalibration(false);
-    setCalibrated(false);
-    setDirectGazeAllowed(false);
-    setValidationMetrics(null);
-    onDisableGaze();
-  }, [onDisableGaze]);
+    clearCommittedCalibration();
+  }, [clearCommittedCalibration]);
 
   const markSyntheticCalibrated = useCallback((directAllowed: boolean) => {
     setCalibrated(true);

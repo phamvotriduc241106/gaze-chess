@@ -17,7 +17,7 @@
   --sq-dark: #7a8b74;
   --sq-coord-light: #556350;
   --sq-coord-dark: #ebe4d6;
-  --board-size: clamp(480px, 58vh, 640px);
+  --board-size: clamp(320px, min(640px, calc(100vh - 156px), calc(100vw - 36px)), 640px);
 }
 
 :root[data-theme='light'] {
@@ -36,14 +36,14 @@
   --sq-dark: #73886c;
   --sq-coord-light: #4a5a44;
   --sq-coord-dark: #f4efe3;
-  --board-size: clamp(480px, 58vh, 640px);
+  --board-size: clamp(320px, min(640px, calc(100vh - 156px), calc(100vw - 36px)), 640px);
 }
 
-@media (min-width: 1280px) and (min-height: 820px) {
+@media (min-width: 1260px) {
   :root,
   :root[data-theme='dark'],
   :root[data-theme='light'] {
-    --board-size: 640px;
+    --board-size: clamp(360px, min(640px, calc(100vh - 156px), calc(100vw - 676px)), 640px);
   }
 }
 
