@@ -104,6 +104,7 @@ interface CalibrationSession {
   validationCollected: ValidationObservation[];
   currentIndex: number;
   targetStartedAtMs: number;
+  targetRetries: number;
   currentSamples: GazeFeatureVector[];
   currentPoses: HeadPoseEstimate[];
 }
@@ -386,10 +387,14 @@ export function App() {
     [gameMode, humanColor, requestEngineMoveIfNeeded],
   );
 
-  // Dispose chess worker & camera on unmount / window close
+  // Dispose chess worker & camera on unmount / window close, and listen for device changes
   useEffect(() => {
     const cameraManager = cameraManagerRef.current;
     const faceTracker = faceTrackerRef.current;
+
+    cameraManager.onDeviceChange(() => {
+      void cameraManager.enumerateVideoDevices().then(setDevices).catch(() => undefined);
+    });
 
     const handleBeforeUnload = () => {
       cameraManager.stop();
@@ -399,6 +404,7 @@ export function App() {
 
     return () => {
       window.removeEventListener('beforeunload', handleBeforeUnload);
+      cameraManager.onDeviceChange(null);
       cameraManager.stop();
       faceTracker.dispose();
       chessWorkerRef.current?.terminate();
@@ -428,6 +434,7 @@ export function App() {
       validationCollected: [],
       currentIndex: 0,
       targetStartedAtMs: performance.now(),
+      targetRetries: 0,
       currentSamples: [],
       currentPoses: [],
     };
@@ -491,9 +498,28 @@ export function App() {
 
         // Target finished collecting
         if (session.currentSamples.length < CALIBRATION_TIMING.minValidSamples) {
-          // Retry this point automatically once; if still failing after extended wait, abort cleanly
+          if (session.targetRetries < 2) {
+            session.targetRetries += 1;
+            session.currentSamples = [];
+            session.currentPoses = [];
+            session.targetStartedAtMs = nowMs;
+            setActiveCalTarget({
+              label: `(${pt.normX.toFixed(2)}, ${pt.normY.toFixed(2)}) retry ${session.targetRetries}`,
+              xPx: session.workspaceRect.left + pt.normX * session.workspaceRect.width,
+              yPx: session.workspaceRect.top + pt.normY * session.workspaceRect.height,
+              stage: 'stabilizing',
+              progress: 0,
+              validSamplesCount: 0,
+              requiredSamples: CALIBRATION_TIMING.minValidSamples,
+              stepIndex: session.currentIndex,
+              totalSteps: session.trainSchedule.length,
+              passNumber: pt.pass,
+            });
+            return;
+          }
+
           setCalibrationError(
-            `Target ${session.currentIndex + 1} collected ${session.currentSamples.length}/${CALIBRATION_TIMING.minValidSamples} valid samples. Hold gaze steady and retry.`,
+            `Target ${session.currentIndex + 1} collected ${session.currentSamples.length}/${CALIBRATION_TIMING.minValidSamples} valid samples after retries. Check lighting and retry.`,
           );
           calibrationSessionRef.current = null;
           setCalibrationUiPhase('instructions');
@@ -507,6 +533,7 @@ export function App() {
           poses: [...session.currentPoses],
         });
         session.currentIndex++;
+        session.targetRetries = 0;
         session.currentSamples = [];
         session.currentPoses = [];
         session.targetStartedAtMs = nowMs;
@@ -546,6 +573,7 @@ export function App() {
           session.validationTargets = valTargets;
           session.validationCollected = [];
           session.currentIndex = 0;
+          session.targetRetries = 0;
           session.targetStartedAtMs = nowMs;
           session.currentSamples = [];
           session.currentPoses = [];
@@ -616,11 +644,31 @@ export function App() {
         return;
       }
 
+      if (session.currentSamples.length < 5 && session.targetRetries < 2) {
+        session.targetRetries += 1;
+        session.currentSamples = [];
+        session.currentPoses = [];
+        session.targetStartedAtMs = nowMs;
+        setActiveCalTarget({
+          label: `${valTarget.square} retry ${session.targetRetries}`,
+          xPx: valTarget.targetX,
+          yPx: valTarget.targetY,
+          stage: 'stabilizing',
+          progress: 0,
+          validSamplesCount: 0,
+          requiredSamples: CALIBRATION_TIMING.minValidSamples,
+          stepIndex: session.currentIndex,
+          totalSteps: session.validationTargets.length,
+        });
+        return;
+      }
+
       session.validationCollected.push({
         target: valTarget,
         samples: [...session.currentSamples],
       });
       session.currentIndex++;
+      session.targetRetries = 0;
       session.currentSamples = [];
       session.currentPoses = [];
       session.targetStartedAtMs = nowMs;
@@ -1213,30 +1261,36 @@ export function App() {
     settings,
   ]);
 
-  const handleUpdateSettings = useCallback((patch: Partial<AppSettings>) => {
-    setSettings((prev) => {
-      const next = { ...prev, ...patch };
-      if (patch.persistCalibrationConsent === false) {
-        eraseCalibrationBundle();
-        setHasSavedCalibration(false);
-      } else if (
-        patch.persistCalibrationConsent === true &&
-        calibrationMetaRef.current &&
-        estimatorRef.current.isCalibrated()
-      ) {
-        const saved = saveCalibrationBundle(
-          {
-            version: 1,
-            estimator: estimatorRef.current.toJSON(),
-            metadata: calibrationMetaRef.current,
-          },
-          true,
-        );
-        setHasSavedCalibration(saved);
+  const handleUpdateSettings = useCallback(
+    (patch: Partial<AppSettings>) => {
+      if (patch.precisionAssistanceMode === false && !directGazeAllowed) {
+        setGazeEnabled(false);
       }
-      return next;
-    });
-  }, []);
+      setSettings((prev) => {
+        const next = { ...prev, ...patch };
+        if (patch.persistCalibrationConsent === false) {
+          eraseCalibrationBundle();
+          setHasSavedCalibration(false);
+        } else if (
+          patch.persistCalibrationConsent === true &&
+          calibrationMetaRef.current &&
+          estimatorRef.current.isCalibrated()
+        ) {
+          const saved = saveCalibrationBundle(
+            {
+              version: 1,
+              estimator: estimatorRef.current.toJSON(),
+              metadata: calibrationMetaRef.current,
+            },
+            true,
+          );
+          setHasSavedCalibration(saved);
+        }
+        return next;
+      });
+    },
+    [directGazeAllowed],
+  );
 
   const canCancelSelection =
     selectionSnapshot.selectedSource !== null ||
@@ -1347,14 +1401,8 @@ export function App() {
             precisionAssistanceMode={settings.precisionAssistanceMode}
             onSquareClick={handleManualSquareClick}
             onQuadrantClick={(q) => {
-              // Allow mouse click fallback inside precision quadrant view too
-              fsmRef.current.cancelSelection();
-              const snap = fsmRef.current.getSnapshot(performance.now());
-              setSelectionSnapshot({
-                ...snap,
-                activeQuadrant: q,
-                precisionStep: 'square',
-              });
+              fsmRef.current.selectQuadrantManually(q);
+              setSelectionSnapshot(fsmRef.current.getSnapshot(performance.now()));
             }}
             onResetQuadrant={() => {
               fsmRef.current.cancelSelection();
@@ -1435,7 +1483,11 @@ export function App() {
               requestEngineMoveIfNeeded(gameSnapshot, gameMode, color);
             }}
             onUndo={() => {
-              if (gameMode === 'human_vs_engine' && gameSnapshot.history.length >= 2) {
+              if (
+                gameMode === 'human_vs_engine' &&
+                gameSnapshot.turn === humanColor &&
+                gameSnapshot.history.length >= 2
+              ) {
                 chessRef.current.undo();
                 chessRef.current.undo();
               } else {

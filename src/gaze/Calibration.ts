@@ -321,18 +321,16 @@ export function shouldInvalidateCalibration(
 
   const widthDiff = Math.abs(meta.workspaceRect.width - currentWorkspaceRect.width);
   const heightDiff = Math.abs(meta.workspaceRect.height - currentWorkspaceRect.height);
-  const leftDiff = Math.abs(meta.workspaceRect.left - currentWorkspaceRect.left);
-  const topDiff = Math.abs(meta.workspaceRect.top - currentWorkspaceRect.top);
 
   const widthRatio =
     meta.workspaceRect.width > 0 ? widthDiff / meta.workspaceRect.width : 1;
   const heightRatio =
     meta.workspaceRect.height > 0 ? heightDiff / meta.workspaceRect.height : 1;
 
-  if (widthRatio > 0.12 || heightRatio > 0.12 || leftDiff > 48 || topDiff > 48) {
+  if (widthRatio > 0.12 || heightRatio > 0.12) {
     return {
       invalidate: true,
-      reason: 'Workspace geometry changed substantially since calibration.',
+      reason: 'Workspace dimensions changed substantially since calibration.',
     };
   }
 

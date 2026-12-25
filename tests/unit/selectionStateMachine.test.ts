@@ -281,6 +281,17 @@ describe('SelectionStateMachine & DwellDetector', () => {
     );
     expect(out.snapshot.phase).toBe('MOVE_PENDING');
     expect(out.snapshot.pendingMove).toEqual({ from: 'e2', to: 'e4' });
+
+    // Manual quadrant click preserves selected source
+    fsm.reset();
+    fsm.step(makeInput({ timestampMs: 0, hoveredQuadrant: 'SE', selectableQuadrants: quadrants, selectableSources: sources }));
+    fsm.step(makeInput({ timestampMs: 650, hoveredQuadrant: 'SE', selectableQuadrants: quadrants, selectableSources: sources }));
+    fsm.step(makeInput({ timestampMs: 700, hoveredSquare: 'e2', selectableSources: sources }));
+    fsm.step(makeInput({ timestampMs: 1350, hoveredSquare: 'e2', selectableSources: sources }));
+    fsm.selectQuadrantManually('NE');
+    expect(fsm.getSnapshot().selectedSource).toBe('e2');
+    expect(fsm.getSnapshot().activeQuadrant).toBe('NE');
+    expect(fsm.getSnapshot().precisionStep).toBe('square');
   });
 
   it('verifies default interaction timing constants match specification', () => {

@@ -161,6 +161,16 @@ export class SelectionStateMachine {
     this.dwell.reset();
   }
 
+  public selectQuadrantManually(quadrant: QuadrantId): void {
+    if (this.phase === 'MOVE_PENDING' || this.phase === 'CONFIRMATION') {
+      return;
+    }
+    this.activeQuadrant = quadrant;
+    this.precisionStep = 'square';
+    this.phase = this.selectedSource === null ? 'IDLE' : 'SOURCE_SELECTED';
+    this.dwell.reset();
+  }
+
   public getSnapshot(nowMs = 0): SelectionSnapshot {
     const cooldownRemainingMs =
       this.phase === 'COOLDOWN' && this.cooldownUntilMs !== null

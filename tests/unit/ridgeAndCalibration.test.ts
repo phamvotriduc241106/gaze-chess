@@ -297,6 +297,15 @@ describe('RidgeRegression & Calibration', () => {
     expect(
       shouldInvalidateCalibration(meta, 'cam-1', meta.workspaceRect).invalidate,
     ).toBe(false);
+    // Vertical scroll shifts top/left without changing workspace size -> must NOT invalidate
+    expect(
+      shouldInvalidateCalibration(meta, 'cam-1', {
+        left: 0,
+        top: -120,
+        width: 1200,
+        height: 800,
+      }).invalidate,
+    ).toBe(false);
   });
 
   it('detects excessive head movement outside calibrated baseline range', () => {
