@@ -88,6 +88,7 @@ Bundled local assets (Apache-2.0 License, `@mediapipe/tasks-vision@1.5.0`, float
 ## 4. Privacy & Safety Boundaries
 
 - Server binds strictly to `127.0.0.1:5173`.
+- Vision worker script responses (`src/workers/vision.worker.ts` in dev and `assets/vision.worker-*.js` in preview/dist) must serve `Content-Security-Policy: connect-src 'self'` alongside `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` on all documents/assets when hosted from `dist/`.
 - Microphone access is disabled (`audio: false`).
 - Webcam activation requires explicit user action (`Start Camera`), and tracks stop on disable/unload.
 - No camera frames or raw landmarks are persisted.

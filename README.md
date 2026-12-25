@@ -43,3 +43,14 @@ npm run build      # Production TypeScript + Vite bundle
 - Raw video frames and facial landmarks are processed transiently in memory and never stored or uploaded.
 - Calibration weights stay in RAM by default; persistent `localStorage` caching requires explicit opt-in and can be erased in one click (`Erase Calibration`).
 - Gaze move generation automatically pauses whenever the browser tab is hidden or loses focus.
+
+## Production Hosting Header Requirements (`dist/`)
+
+When serving the built `dist/` bundle from any static HTTP host (Nginx, Caddy, Cloudflare, etc.) outside `vite dev` / `vite preview`, configure these response headers:
+
+1. **All responses:**
+   - `Cross-Origin-Opener-Policy: same-origin`
+   - `Cross-Origin-Embedder-Policy: require-corp`
+2. **Vision worker script (`assets/vision.worker-*.js`):**
+   - `Content-Security-Policy: connect-src 'self'` (blocks any external telemetry or network connections from the MediaPipe worker).
+
