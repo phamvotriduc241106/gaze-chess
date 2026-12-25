@@ -1,0 +1,283 @@
+/* Chessboard, pieces, precision quadrant zoom, gaze action bar, and gaze cursor */
+
+.board-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.precision-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: var(--board-size);
+  padding: 6px 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 0.82rem;
+}
+
+.chessboard {
+  position: relative;
+  width: var(--board-size);
+  height: var(--board-size);
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  grid-template-rows: repeat(8, 1fr);
+  border: 2px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  user-select: none;
+  outline: none;
+}
+
+.chessboard--enlarged {
+  grid-template-columns: repeat(4, 1fr);
+  grid-template-rows: repeat(4, 1fr);
+}
+
+.chess-square {
+  position: relative;
+  border: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.chess-square--light {
+  background: var(--sq-light);
+  color: var(--sq-coord-light);
+}
+
+.chess-square--dark {
+  background: var(--sq-dark);
+  color: var(--sq-coord-dark);
+}
+
+.chess-square--last-move {
+  box-shadow: inset 0 0 0 999px rgba(250, 204, 21, 0.24);
+}
+
+.chess-square--selected {
+  box-shadow: inset 0 0 0 4px #0284c7;
+}
+
+.chess-square--pending-from {
+  box-shadow: inset 0 0 0 4px #22c55e;
+}
+
+.chess-square--pending-to {
+  box-shadow: inset 0 0 0 4px #16a34a, inset 0 0 0 999px rgba(34, 197, 94, 0.25);
+}
+
+.chess-square--check {
+  box-shadow: inset 0 0 0 4px #ef4444, inset 0 0 0 999px rgba(239, 68, 68, 0.28);
+}
+
+.chess-square--gaze-hover {
+  outline: 3px solid var(--accent);
+  outline-offset: -3px;
+}
+
+.chess-square--kbd-focus {
+  outline: 2px dashed #f59e0b;
+  outline-offset: -4px;
+}
+
+.piece-wrapper {
+  width: 82%;
+  height: 82%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.piece-svg {
+  width: 100%;
+  height: 100%;
+}
+
+.square-coord {
+  position: absolute;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.66rem;
+  font-weight: 600;
+  pointer-events: none;
+  opacity: 0.85;
+}
+
+.chess-square--enlarged .square-coord {
+  font-size: 0.85rem;
+}
+
+.square-coord--rank {
+  top: 3px;
+  left: 4px;
+}
+
+.square-coord--file {
+  bottom: 2px;
+  right: 4px;
+}
+
+.legal-dot {
+  position: absolute;
+  width: 26%;
+  height: 26%;
+  border-radius: 50%;
+  background: rgba(15, 23, 42, 0.34);
+  pointer-events: none;
+}
+
+.legal-capture-ring {
+  position: absolute;
+  width: 84%;
+  height: 84%;
+  border-radius: 50%;
+  border: 4px solid rgba(15, 23, 42, 0.38);
+  pointer-events: none;
+}
+
+.square-dwell-fill {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 6px;
+  background: var(--accent);
+  transform-origin: left center;
+  pointer-events: none;
+}
+
+/* Precision-Assistance Quadrant Overlay */
+.quadrant-overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr 1fr;
+  z-index: 4;
+}
+
+.quadrant-cell {
+  position: relative;
+  border: 2px solid rgba(56, 189, 248, 0.7);
+  background: rgba(15, 20, 25, 0.25);
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.quadrant-cell--disabled {
+  background: rgba(15, 20, 25, 0.6);
+  border-color: rgba(148, 163, 184, 0.28);
+  color: rgba(255, 255, 255, 0.45);
+  cursor: not-allowed;
+}
+
+.quadrant-cell--hovered {
+  background: rgba(2, 132, 199, 0.28);
+  border-color: #38bdf8;
+  border-width: 4px;
+}
+
+.quadrant-badge {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.95rem;
+  font-weight: 700;
+  padding: 6px 12px;
+  border-radius: 6px;
+  background: rgba(15, 20, 25, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+}
+
+.quadrant-dwell-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 8px;
+  background: var(--accent);
+  transform-origin: left center;
+}
+
+/* Gaze Confirm / Cancel Action Bar */
+.gaze-action-bar {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  width: var(--board-size);
+}
+
+.gaze-action-btn {
+  position: relative;
+  overflow: hidden;
+  height: 64px;
+  border-radius: 8px;
+  border: 2px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.96rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.gaze-action-btn--confirm:not(:disabled) {
+  border-color: var(--success);
+  background: rgba(34, 197, 94, 0.16);
+}
+
+.gaze-action-btn--cancel:not(:disabled) {
+  border-color: var(--danger);
+  background: rgba(239, 68, 68, 0.14);
+}
+
+.gaze-action-btn--hovered:not(:disabled) {
+  outline: 3px solid var(--accent);
+}
+
+.gaze-action-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.action-dwell-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 6px;
+  background: var(--accent);
+  transform-origin: left center;
+}
+
+/* Gaze Cursor */
+.gaze-cursor {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 40px;
+  height: 40px;
+  pointer-events: none;
+  z-index: 60;
+}
+
+.gaze-cursor--good {
+  color: #38bdf8;
+}
+
+.gaze-cursor--unstable {
+  color: #eab308;
+}
+
+.gaze-cursor--lost {
+  color: #ef4444;
+}

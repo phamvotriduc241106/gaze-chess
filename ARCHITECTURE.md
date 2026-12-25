@@ -38,6 +38,18 @@ src/chess/
   └── OpponentEngine.ts     (deterministic iterative-deepening negamax depth 3 / 500 ms)
         ▲
         └─ src/workers/chess.worker.ts (off-main-thread opponent search)
+
+src/hooks/
+  ├── useCameraVision.ts         (webcam lifecycle, MediaPipe worker loop, telemetry)
+  ├── useCalibrationController.ts(16-point 2-pass training, 16-square validation, opt-in persistence)
+  ├── useChessGame.ts            (chess rules state, promotion modal, engine worker trigger)
+  └── useWindowFocusPause.ts     (tab visibility/blur safety pause)
+
+src/styles/
+  ├── theme.css                  (dark/light variables, typography, shared controls)
+  ├── layout.css                 (shell, top bar, 3-column workspace, webcam box)
+  ├── board.css                  (chessboard, quadrants, gaze buttons, cursor)
+  └── panels.css                 (calibration overlay, diagnostics, history, settings, modal)
 ```
 
 ## 2. Verified MediaPipe Topology & Local Asset Manifest
