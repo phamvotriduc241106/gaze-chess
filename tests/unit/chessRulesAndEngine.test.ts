@@ -99,7 +99,7 @@ describe('ChessController, OpponentEngine & SettingsStore', () => {
     expect(ctrl.getTurn()).toBe('w');
   });
 
-  it('verifies OpponentEngine piece values and deterministic depth-3 search', () => {
+  it('OpponentEngine deterministic depth-3 search obeys 500 ms default budget', () => {
     expect(PIECE_VALUES.p).toBe(100);
     expect(PIECE_VALUES.n).toBe(320);
     expect(PIECE_VALUES.b).toBe(330);
@@ -113,6 +113,20 @@ describe('ChessController, OpponentEngine & SettingsStore', () => {
     expect(r2).not.toBeNull();
     expect(r1!.san).toBe(r2!.san);
     expect(r1!.completedDepth).toBe(3);
+    expect(r1!.timedOut).toBe(false);
+  });
+
+  it('OpponentEngine returns deterministic best legal move fallback when search time budget expires', () => {
+    // Rich middlegame position with high depth so a tiny budget triggers timeout fallback cleanly
+    const complexFen =
+      'r1bq1rk1/pp2bppp/2n1pn2/3p4/2PP4/2N1PN2/PP2BPPP/R1BQ1RK1 w - - 0 8';
+    const result = findBestMove(complexFen, { targetDepth: 6, timeBudgetMs: 12 });
+    expect(result).not.toBeNull();
+    expect(result!.timedOut).toBe(true);
+    expect(result!.completedDepth).toBeLessThan(6);
+
+    const ctrl = new ChessController(complexFen);
+    expect(ctrl.isLegalMove(result!.from, result!.to, result!.promotion)).toBe(true);
   });
 
   it('OpponentEngine finds forced mate-in-1 and captures free queen', () => {

@@ -11,7 +11,10 @@ import { CameraPreview } from './components/CameraPreview';
 import { Chessboard } from './components/Chessboard';
 import { GazeCursor } from './components/GazeCursor';
 import { MoveHistoryPanel } from './components/MoveHistoryPanel';
-import { PromotionModal } from './components/PromotionModal';
+import {
+  PromotionModal,
+  type PromotionModalTarget,
+} from './components/PromotionModal';
 import { DiagnosticsPanel } from './diagnostics/DiagnosticsPanel';
 import { SignalFilter } from './gaze/SignalFilter';
 import {
@@ -23,7 +26,8 @@ import { useCalibrationController } from './hooks/useCalibrationController';
 import { useCameraVision } from './hooks/useCameraVision';
 import { useChessGame } from './hooks/useChessGame';
 import { useWindowFocusPause } from './hooks/useWindowFocusPause';
-import { hitTestGazeControls } from './interaction/GazeControls';
+import { DwellDetector } from './interaction/DwellDetector';
+import { hitTestGazeControls, isPointInsideRect } from './interaction/GazeControls';
 import {
   SelectionStateMachine,
   type SelectionSnapshot,
@@ -35,6 +39,14 @@ import type { VisionFramePayload } from './vision/FaceTracker';
 import { extractGazeFeatures } from './vision/FeatureExtractor';
 import type { VisionDelegate } from './workers/vision.worker';
 
+const PROMOTION_TARGETS: readonly PromotionModalTarget[] = [
+  'q',
+  'r',
+  'b',
+  'n',
+  'cancel',
+];
+
 function rectFromElement(el: HTMLElement | null): BoardRect | null {
   if (!el) return null;
   const r = el.getBoundingClientRect();
@@ -44,7 +56,8 @@ function rectFromElement(el: HTMLElement | null): BoardRect | null {
 
 /**
  * Top-level GazeChess workspace composition wiring webcam/MediaPipe vision,
- * personalized calibration, signal filtering, dwell selection, and chess UI.
+ * personalized calibration, signal filtering, dwell selection, hands-free
+ * pawn promotion, and chess UI.
  */
 export function App() {
   const signalFilterRef = useRef(new SignalFilter());
@@ -52,14 +65,27 @@ export function App() {
     new BlinkDetector(DEFAULT_APP_SETTINGS.blinkThresholds),
   );
   const fsmRef = useRef(new SelectionStateMachine());
+  const promotionDwellRef = useRef(new DwellDetector());
   const recentValidWindowRef = useRef<boolean[]>([]);
   const recentRawGazeRef = useRef<{ x: number; y: number }[]>([]);
   const lastValidTimestampRef = useRef<number>(0);
 
-  const workspaceRef = useRef<HTMLDivElement | null>(null);
+  const calibrationAreaRef = useRef<HTMLDivElement | null>(null);
   const boardRef = useRef<HTMLDivElement | null>(null);
   const confirmBtnRef = useRef<HTMLButtonElement | null>(null);
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
+  const promotionBtnRefs = useRef<
+    Record<PromotionModalTarget, HTMLButtonElement | null>
+  >({
+    q: null,
+    r: null,
+    b: null,
+    n: null,
+    cancel: null,
+  });
+
+  const visionFrameHandlerRef = useRef<(payload: VisionFramePayload) => void>(() => {});
+  const cameraDeviceIdRef = useRef<string | null>(null);
 
   const [settings, setSettings] = useState<AppSettings>(() => DEFAULT_APP_SETTINGS);
   const [gazeEnabled, setGazeEnabled] = useState(false);
@@ -72,6 +98,10 @@ export function App() {
   const [hoveredControl, setHoveredControl] = useState<'confirm' | 'cancel' | null>(
     null,
   );
+  const [promotionHover, setPromotionHover] = useState<{
+    target: PromotionModalTarget | null;
+    progress: number;
+  }>({ target: null, progress: 0 });
   const [selectionSnapshot, setSelectionSnapshot] = useState<SelectionSnapshot>(() =>
     new SelectionStateMachine().getSnapshot(),
   );
@@ -84,6 +114,8 @@ export function App() {
 
   const resetSelectionFsm = useCallback(() => {
     fsmRef.current.reset();
+    promotionDwellRef.current.reset();
+    setPromotionHover({ target: null, progress: 0 });
     setSelectionSnapshot(fsmRef.current.getSnapshot(performance.now()));
   }, []);
 
@@ -94,6 +126,8 @@ export function App() {
   const chess = useChessGame(resetSelectionFsm);
 
   const handleTabBlurPause = useCallback(() => {
+    promotionDwellRef.current.reset();
+    setPromotionHover({ target: null, progress: 0 });
     fsmRef.current.step({
       timestampMs: performance.now(),
       trackingReliable: false,
@@ -134,6 +168,41 @@ export function App() {
     blinkDetectorRef.current.updateThresholds(settings.blinkThresholds);
   }, [settings.blinkThresholds]);
 
+  // Reset promotion dwell whenever the modal opens or closes
+  useEffect(() => {
+    promotionDwellRef.current.reset();
+  }, [chess.pendingPromotion]);
+
+  const handleCameraDisconnectOrStop = useCallback(() => {
+    setGazeEnabled(false);
+    setGazeCursor({ x: null, y: null });
+    promotionDwellRef.current.reset();
+    setPromotionHover({ target: null, progress: 0 });
+    setQualityReport({
+      level: 'Lost',
+      heuristicScore: 0,
+      heuristicLabel: HEURISTIC_QUALITY_LABEL,
+      reasons: ['Camera stopped'],
+    });
+  }, []);
+
+  const dispatchVisionFrame = useCallback((payload: VisionFramePayload) => {
+    visionFrameHandlerRef.current(payload);
+  }, []);
+
+  const camera = useCameraVision({
+    visionDelegate: settings.visionDelegate,
+    visionTargetFps: settings.visionTargetFps,
+    showLandmarksOverlay: settings.showLandmarksOverlay,
+    onFrame: dispatchVisionFrame,
+    onDisconnectGazeDisable: handleCameraDisconnectOrStop,
+  });
+
+  const activeCameraDeviceId = camera.cameraInfo?.deviceId ?? null;
+  useEffect(() => {
+    cameraDeviceIdRef.current = activeCameraDeviceId;
+  }, [activeCameraDeviceId]);
+
   const activeSourceSquare =
     selectionSnapshot.selectedSource ?? chess.manualSelectedSource;
 
@@ -159,13 +228,12 @@ export function App() {
     chess.orientation,
   ]);
 
-  // Ref holds active cameraDeviceId so calibration and vision callbacks stay decoupled
-  const cameraDeviceIdRef = useRef<string | null>(null);
-
   const calibration = useCalibrationController({
-    workspaceRef,
+    calibrationAreaRef,
     boardRef,
     orientation: chess.orientation,
+    cameraActive: camera.cameraActive,
+    cameraDeviceId: activeCameraDeviceId,
     cameraDeviceIdRef,
     persistCalibrationConsent: settings.persistCalibrationConsent,
     onDisableGaze: disableGaze,
@@ -264,6 +332,60 @@ export function App() {
         (calibration.directGazeAllowed || settings.precisionAssistanceMode) &&
         calibration.calibrationUiPhase === 'idle';
 
+      const trackingReliable =
+        filtered !== null && qReport.level !== 'Lost' && headWithinRange && !isBlink;
+
+      // Hands-free pawn promotion routing: when modal is open, route gaze ONLY to modal controls
+      if (chess.pendingPromotion !== null) {
+        setHoveredSquare(null);
+        setHoveredQuadrant(null);
+        setHoveredControl(null);
+
+        let modalHit: PromotionModalTarget | null = null;
+        if (filtered && canDriveGazeSelection && !tabPaused && trackingReliable) {
+          for (const target of PROMOTION_TARGETS) {
+            const rect = rectFromElement(promotionBtnRefs.current[target]);
+            if (isPointInsideRect(filtered.x, filtered.y, rect)) {
+              modalHit = target;
+              break;
+            }
+          }
+        }
+
+        const dwellState = promotionDwellRef.current.update({
+          targetId: modalHit ? `promote:${modalHit}` : null,
+          thresholdMs: settings.timings.confirmMoveMs,
+          timestampMs,
+          trackingReliable:
+            trackingReliable && canDriveGazeSelection && !tabPaused,
+          interruptionReset: filterOutcome.interruptionExceeded,
+        });
+
+        setPromotionHover({
+          target: modalHit,
+          progress: dwellState.progress,
+        });
+
+        if (dwellState.justCompleted && modalHit) {
+          promotionDwellRef.current.reset();
+          setPromotionHover({ target: null, progress: 0 });
+          if (modalHit === 'cancel') {
+            chess.setPendingPromotion(null);
+            fsmRef.current.cancelSelection();
+            setSelectionSnapshot(fsmRef.current.getSnapshot(timestampMs));
+          } else {
+            const { from, to } = chess.pendingPromotion;
+            chess.executeValidatedMove(from, to, modalHit);
+            fsmRef.current.cancelSelection();
+            setSelectionSnapshot(fsmRef.current.getSnapshot(timestampMs));
+          }
+        }
+        return;
+      }
+
+      promotionDwellRef.current.reset();
+      setPromotionHover({ target: null, progress: 0 });
+
       const boardRect = rectFromElement(boardRef.current);
       const confirmRect = rectFromElement(confirmBtnRef.current);
       const cancelRect = rectFromElement(cancelBtnRef.current);
@@ -307,12 +429,8 @@ export function App() {
         !canDriveGazeSelection ||
         chess.gameSnapshot.isGameOver ||
         chess.engineThinking ||
-        chess.pendingPromotion !== null ||
         (chess.gameMode === 'human_vs_engine' &&
           chess.gameSnapshot.turn !== chess.humanColor);
-
-      const trackingReliable =
-        filtered !== null && qReport.level !== 'Lost' && headWithinRange && !isBlink;
 
       const fsmOut = fsmRef.current.step({
         timestampMs,
@@ -342,6 +460,7 @@ export function App() {
       legalDestinations,
       selectableQuadrants,
       settings.precisionAssistanceMode,
+      settings.timings.confirmMoveMs,
       tabPaused,
     ],
   );
@@ -362,6 +481,20 @@ export function App() {
         payload.blendshapes ?? undefined,
       );
 
+      if (calibration.isSessionActive()) {
+        calibration.advanceStep(
+          payload.timestampMs,
+          extracted?.features ?? null,
+          extracted?.headPose ?? null,
+          leftBlinkScore !== null &&
+            rightBlinkScore !== null &&
+            leftBlinkScore >= settings.blinkThresholds.closureScoreThreshold &&
+            rightBlinkScore >= settings.blinkThresholds.closureScoreThreshold,
+          Boolean(payload.faceDetected && extracted),
+        );
+        return;
+      }
+
       const { rawX, rawY, headCheck } = calibration.checkInvalidationAndPredict(
         extracted?.features ?? null,
         extracted?.headPose ?? null,
@@ -376,17 +509,6 @@ export function App() {
         trackingReliable: Boolean(extracted && headCheck.withinRange),
       });
 
-      if (calibration.isSessionActive()) {
-        calibration.advanceStep(
-          payload.timestampMs,
-          extracted?.features ?? null,
-          extracted?.headPose ?? null,
-          blinkOut.isEyeClosed,
-          Boolean(payload.faceDetected && extracted),
-        );
-        return;
-      }
-
       processPredictedWorkspacePoint({
         rawX,
         rawY,
@@ -399,31 +521,16 @@ export function App() {
         headReason: headCheck.reason,
       });
     },
-    [calibration, processPredictedWorkspacePoint],
+    [
+      calibration,
+      processPredictedWorkspacePoint,
+      settings.blinkThresholds.closureScoreThreshold,
+    ],
   );
 
-  const handleCameraDisconnectOrStop = useCallback(() => {
-    setGazeEnabled(false);
-    setGazeCursor({ x: null, y: null });
-    setQualityReport({
-      level: 'Lost',
-      heuristicScore: 0,
-      heuristicLabel: HEURISTIC_QUALITY_LABEL,
-      reasons: ['Camera stopped'],
-    });
-  }, []);
-
-  const camera = useCameraVision({
-    visionDelegate: settings.visionDelegate,
-    visionTargetFps: settings.visionTargetFps,
-    showLandmarksOverlay: settings.showLandmarksOverlay,
-    onFrame: handleVisionFrame,
-    onDisconnectGazeDisable: handleCameraDisconnectOrStop,
-  });
-
   useEffect(() => {
-    cameraDeviceIdRef.current = camera.cameraInfo?.deviceId ?? null;
-  }, [camera.cameraInfo]);
+    visionFrameHandlerRef.current = handleVisionFrame;
+  }, [handleVisionFrame]);
 
   const handleChangeDelegate = useCallback(
     async (delegate: VisionDelegate) => {
@@ -460,8 +567,12 @@ export function App() {
     [calibration],
   );
 
-  // Deterministic synthetic gaze test bridge for Playwright E2E tests
+  // Expose deterministic E2E test bridge ONLY when explicitly built/served with VITE_E2E_TEST=true
   useEffect(() => {
+    if (import.meta.env.VITE_E2E_TEST !== 'true') {
+      return;
+    }
+
     const api = {
       injectGazePoint: (
         x: number,
@@ -486,6 +597,9 @@ export function App() {
           headWithinRange: opts?.headWithinRange ?? true,
         });
       },
+      injectVisionFrame: (payload: VisionFramePayload) => {
+        handleVisionFrame(payload);
+      },
       enableSyntheticGazeMode: (opts?: { directAllowed?: boolean }) => {
         calibration.markSyntheticCalibrated(opts?.directAllowed ?? true);
         setGazeEnabled(true);
@@ -497,6 +611,7 @@ export function App() {
         calibrated: calibration.calibrated,
         directGazeAllowed: calibration.directGazeAllowed,
         gazeEnabled,
+        perf: camera.perfSnapshot,
         settings,
       }),
     };
@@ -506,13 +621,27 @@ export function App() {
       delete (window as unknown as { __GAZE_CHESS_TEST__?: typeof api })
         .__GAZE_CHESS_TEST__;
     };
-  }, [calibration, chess, gazeEnabled, processPredictedWorkspacePoint, qualityReport, settings]);
+  }, [
+    calibration,
+    camera.perfSnapshot,
+    chess,
+    gazeEnabled,
+    handleVisionFrame,
+    processPredictedWorkspacePoint,
+    qualityReport,
+    settings,
+  ]);
 
   const canCancelSelection =
     selectionSnapshot.selectedSource !== null ||
     selectionSnapshot.pendingMove !== null ||
     selectionSnapshot.activeQuadrant !== null ||
     chess.manualSelectedSource !== null;
+
+  const activeCursorProgress =
+    chess.pendingPromotion !== null
+      ? promotionHover.progress
+      : selectionSnapshot.dwellProgress;
 
   return (
     <div className="app-shell">
@@ -566,7 +695,7 @@ export function App() {
         </div>
       )}
 
-      <main className="main-workspace" ref={workspaceRef} data-testid="workspace">
+      <main className="main-workspace" data-testid="workspace">
         <aside className="side-column">
           <CameraPreview
             videoRef={camera.videoRef}
@@ -607,7 +736,12 @@ export function App() {
           />
         </aside>
 
-        <section className="center-column" aria-label="Chessboard Workspace">
+        <section
+          ref={calibrationAreaRef}
+          className="center-column"
+          aria-label="Chessboard Workspace"
+          data-testid="board-and-controls"
+        >
           <Chessboard
             boardRef={boardRef}
             snapshot={chess.gameSnapshot}
@@ -711,7 +845,7 @@ export function App() {
           x={gazeCursor.x}
           y={gazeCursor.y}
           visible={gazeEnabled && calibration.calibrationUiPhase === 'idle'}
-          dwellProgress={selectionSnapshot.dwellProgress}
+          dwellProgress={activeCursorProgress}
           qualityLevel={qualityReport.level}
         />
 
@@ -738,14 +872,27 @@ export function App() {
             from={chess.pendingPromotion.from}
             to={chess.pendingPromotion.to}
             color={chess.pendingPromotion.color}
+            hoveredTarget={promotionHover.target}
+            dwellProgress={promotionHover.progress}
+            buttonRefs={promotionBtnRefs}
             onSelect={(piece) => {
+              promotionDwellRef.current.reset();
+              setPromotionHover({ target: null, progress: 0 });
               chess.executeValidatedMove(
                 chess.pendingPromotion!.from,
                 chess.pendingPromotion!.to,
                 piece,
               );
+              fsmRef.current.cancelSelection();
+              setSelectionSnapshot(fsmRef.current.getSnapshot(performance.now()));
             }}
-            onCancel={() => chess.setPendingPromotion(null)}
+            onCancel={() => {
+              promotionDwellRef.current.reset();
+              setPromotionHover({ target: null, progress: 0 });
+              chess.setPendingPromotion(null);
+              fsmRef.current.cancelSelection();
+              setSelectionSnapshot(fsmRef.current.getSnapshot(performance.now()));
+            }}
           />
         )}
       </main>
